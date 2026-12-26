@@ -160,6 +160,24 @@ const hasParentWindow = () =>
   typeof window.parent !== "undefined" &&
   window.parent !== window.self;
 
+const mergeColorMaps = (
+  base?: Record<string, Record<string, string>>,
+  override?: Record<string, Record<string, string>>
+): Record<string, Record<string, string>> => {
+  const merged: Record<string, Record<string, string>> = { default: {} };
+  if (base) {
+    for (const [source, map] of Object.entries(base)) {
+      merged[source] = { ...(merged[source] ?? {}), ...map };
+    }
+  }
+  if (override) {
+    for (const [source, map] of Object.entries(override)) {
+      merged[source] = { ...(merged[source] ?? {}), ...map };
+    }
+  }
+  return merged;
+};
+
 export const useLpc = (
   listeners?: MessageListeners,
   options?: UseLpcOptions
@@ -179,6 +197,12 @@ export const useLpc = (
     keystrokeOverrides.set(normalizeCombo(combo), action);
   });
 
+  const initialState =
+    typeof window !== "undefined"
+      ? // @ts-ignore
+        (window.__markwhen_initial_state as MarkwhenState | undefined)
+      : undefined;
+
   const wssUrl =
     typeof window !== "undefined" &&
     // @ts-ignore
@@ -192,6 +216,9 @@ export const useLpc = (
       postRequest("appState");
       postRequest("markwhenState");
     };
+    socket.onclose = () => {
+      hasConnected = false;
+    };
   }
 
   let vscApi: { postMessage: (message: any) => void } | undefined = undefined;
@@ -204,15 +231,18 @@ export const useLpc = (
   };
 
   const post = <T extends MessageType>(message: Message<T>) => {
-    if (socket && hasConnected) {
-      socket.send(JSON.stringify(message));
-    } else if (typeof acquireVsCodeApi !== "undefined") {
+    if (socket) {
+      if (hasConnected && socket.readyState === socket.OPEN) {
+        socket.send(JSON.stringify(message));
+      }
+      return;
+    }
+    if (typeof acquireVsCodeApi !== "undefined") {
       vscode()?.postMessage(message);
-    } else if (
-      typeof window !== "undefined" &&
-      typeof window.parent !== "undefined"
-    ) {
+    } else if (hasParentWindow()) {
       window.parent.postMessage(message, "*");
+    } else if (initialState) {
+      return;
     } else {
       console.error("Nothing to post to");
     }
@@ -243,17 +273,27 @@ export const useLpc = (
   const messageListener = <T extends MessageType>(
     e: MessageEvent<Message<T>>
   ) => {
+    const data = e.data;
     if (
-      !e.data.id ||
-      !e.data.id.startsWith("markwhen") ||
+      !data ||
+      typeof data !== "object" ||
+      typeof data.id !== "string" ||
+      !data.id.startsWith("markwhen") ||
       e.source === window
     ) {
       return;
     }
-    const data = e.data;
     if (data.response) {
       calls.get(data.id)?.resolve(data);
       calls.delete(data.id);
+      if (data.type === "markwhenState" && typeof data.params !== "undefined") {
+        listeners?.markwhenState?.(data.params as MarkwhenState);
+      } else if (
+        data.type === "appState" &&
+        typeof data.params !== "undefined"
+      ) {
+        listeners?.appState?.(data.params as AppState);
+      }
     } else if (data.request) {
       const result = listeners?.[data.type]?.(data.params!);
       Promise.resolve(result).then((resp) => {
@@ -266,8 +306,17 @@ export const useLpc = (
 
   if (socket) {
     socket.onmessage = (event) => {
+      if (typeof event.data !== "string") {
+        return;
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(event.data);
+      } catch {
+        return;
+      }
       const messageClone = new MessageEvent("message", {
-        data: JSON.parse(event.data),
+        data: parsed as Message<MessageType>,
       });
       messageListener(messageClone);
     };
@@ -338,17 +387,25 @@ export const useLpc = (
     window.addEventListener("keydown", keystrokeListener);
   }
 
-  const initialState =
-    typeof window !== "undefined" &&
-    // @ts-ignore
-    (window.__markwhen_initial_state as State | undefined);
   if (initialState && listeners && listeners.markwhenState) {
-    const state = initialState as MarkwhenState;
-    listeners.markwhenState(state);
+    listeners.markwhenState(initialState);
     const appStateFromInitial =
-      options?.initialAppStateFromMarkwhen?.(state);
-    if (appStateFromInitial && listeners.appState) {
-      listeners.appState(appStateFromInitial as AppState);
+      options?.initialAppStateFromMarkwhen?.(initialState);
+    const initialAppState =
+      typeof window !== "undefined"
+        ? // @ts-ignore
+          (window.__markwhen_initial_app_state as Partial<AppState> | undefined)
+        : undefined;
+    if ((appStateFromInitial || initialAppState) && listeners.appState) {
+      const mergedAppState: AppState = {
+        ...appStateFromInitial,
+        ...initialAppState,
+        colorMap: mergeColorMaps(
+          appStateFromInitial?.colorMap,
+          initialAppState?.colorMap
+        ),
+      };
+      listeners.appState(mergedAppState);
     }
   }
 
@@ -357,7 +414,7 @@ export const useLpc = (
     if (socket) {
       socket.close();
     }
-    if (window) {
+    if (typeof window !== "undefined") {
       window.removeEventListener("message", messageListener);
       if (proxyKeystrokes) {
         window.removeEventListener("keydown", keystrokeListener);
