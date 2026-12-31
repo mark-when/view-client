@@ -1,6 +1,15 @@
 {
   "name": "@markwhen/view-client",
-  "version": "1.7.0",
+  "version": "1.7.1",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mark-when/monorepo.git",
+    "directory": "packages/public/view-client"
+  },
+  "homepage": "https://github.com/mark-when/view-client#readme",
+  "bugs": {
+    "url": "https://github.com/mark-when/view-client/issues"
+  },
   "description": "Utility for a markwhen view to communicate with hosting app",
   "main": "dist/index.js",
   "scripts": {
